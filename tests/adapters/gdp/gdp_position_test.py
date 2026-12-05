@@ -1,3 +1,4 @@
+import os
 import unittest
 import warnings
 from unittest.mock import AsyncMock, Mock, patch
@@ -128,7 +129,7 @@ class gdp_position_to_raggedarray_tests(unittest.TestCase):
         self.assertEqual(len(requests), 4)
         for src, dst in requests:
             self.assertTrue(src.endswith("_edited_pfiles.dat.gz"))
-            self.assertTrue(dst.startswith("/tmp/x/buoydata_"))
+            self.assertTrue(dst.startswith(os.path.join("/tmp/x", "buoydata_")))
 
 
 class gdp_position_process_chunk_tests(unittest.TestCase):
