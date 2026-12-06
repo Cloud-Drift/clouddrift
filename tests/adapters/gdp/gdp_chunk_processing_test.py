@@ -11,6 +11,7 @@ import os
 import tempfile
 import unittest
 import warnings
+from concurrent.futures import wait
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -154,11 +155,26 @@ class _ChunkProcessingTests:
             fp = os.path.join(tmp, "buoydata_test.dat.gz")
             with gzip.open(fp, "wt") as f:
                 f.write("\n".join(rows) + "\n")
-            with warnings.catch_warnings():
+            # One worker, so at most 2 chunks in flight; record the in-flight count at each wait.
+            in_flight = []
+
+            def recording_wait(fs, **kwargs):
+                in_flight.append(len(fs))
+                return wait(fs, **kwargs)
+
+            with (
+                warnings.catch_warnings(),
+                patch.object(self.module.os, "cpu_count", return_value=2),
+                patch.object(self.module, "wait", recording_wait),
+            ):
                 warnings.simplefilter("ignore")
                 drifter_datasets = asyncio.run(
                     self.module._parallel_get([fp], _metadata_df([1, 2]), 1, tmp, True, None)
                 )
+
+        # 5 chunks of 1 row: the reader waits for a result each time 2 chunks are in flight.
+        self.assertGreaterEqual(len(in_flight), 3)
+        self.assertLessEqual(max(in_flight), 2)
 
         by_id = {int(ds["id"].values[0]): ds for ds in drifter_datasets}
         self.assertEqual(set(by_id), {1, 2})
