@@ -21,6 +21,8 @@ Global Drifter Program (GDP) Datasets
   the 6-hourly/1-hourly datasets that are derived from it.
 - :func:`clouddrift.datasets.gdp_sensor`: source GDP sensor data (SST, voltage, drogue
   and additional sensors) at the times of the sensor measurements.
+- :func:`clouddrift.datasets.gdp_position`: source GDP position data (latitude, longitude
+  and position quality index) from the edited position files.
 
 You can find examples of how to use the GDP datasets in the `GDP Get-Started Notebooks <https://github.com/Cloud-Drift/gdp-get-started>`_.
 
