@@ -190,7 +190,8 @@ def gdp_source(
         This is mainly used to skip downloading files if the remote doesn't provide the HTTP  Last-Modified header.
     use_fill_values: bool, True (default)
         When True, missing metadata fields are replaced with fill values. When False and no metadata
-        is found for a given drifter its observations are ignored.
+        is found for a given drifter its observations are ignored. The two cases are cached
+        in separate files.
     decode_times : bool, True (default)
         If True, decode the time coordinate into a datetime object. If False, the time
         coordinate will be an int64 or float64 array of increments since the origin
@@ -242,8 +243,10 @@ def gdp_source(
         title:             Global Drifter Program source drifter dataset
     """
     file_selection_label = "all" if max is None else f"first-{max}"
+    # Without fill values, drifters missing from the metadata are dropped: cache separately.
+    fill_label = "" if use_fill_values else "_nofill"
     return _dataset_filecache(
-        f"gdpsource_agg_{file_selection_label}.zarr",
+        f"gdpsource_agg_{file_selection_label}{fill_label}.zarr",
         decode_times,
         lambda: adapters.gdp_source.to_raggedarray(
             tmp_path, skip_download, max, use_fill_values=use_fill_values
@@ -281,7 +284,8 @@ def gdp_sensor(
         This is mainly used to skip downloading files if the remote doesn't provide the HTTP  Last-Modified header.
     use_fill_values: bool, True (default)
         When True, missing metadata fields are replaced with fill values. When False and no metadata
-        is found for a given drifter its observations are ignored.
+        is found for a given drifter its observations are ignored. The two cases are cached
+        in separate files.
     decode_times : bool, True (default)
         If True, decode the time coordinate into a datetime object. If False, the time
         coordinate will be an int64 or float64 array of increments since the origin
@@ -335,8 +339,10 @@ def gdp_sensor(
         title:             Global Drifter Program edited s-files dataset
     """
     file_selection_label = "all" if max is None else f"first-{max}"
+    # Without fill values, drifters missing from the metadata are dropped: cache separately.
+    fill_label = "" if use_fill_values else "_nofill"
     return _dataset_filecache(
-        f"gdpsensor_agg_{file_selection_label}.zarr",
+        f"gdpsensor_agg_{file_selection_label}{fill_label}.zarr",
         decode_times,
         lambda: adapters.gdp_sensor.to_raggedarray(
             tmp_path, skip_download, max, use_fill_values=use_fill_values

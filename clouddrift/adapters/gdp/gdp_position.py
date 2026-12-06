@@ -253,8 +253,15 @@ def _process_chunk(
                 | (df["posObsYear"] > current_year)
                 | (df["posObsYear"] < 0)
             ),
-            # Filter out month values that are not numeric or not whole numbers
-            lambda df: not_whole_number(df["posObsMonth"]),
+            # Filter out month values that are not whole numbers between 1 and 12
+            lambda df: (
+                not_whole_number(df["posObsMonth"])
+                | (df["posObsMonth"] < 1)
+                | (df["posObsMonth"] > 12)
+            ),
+            # Filter out day values outside [1, 32): pandas can turn some out-of-range values
+            # into a valid date (e.g. day 107), so the range is checked explicitly as well.
+            lambda df: df["posObsDay"].isna() | (df["posObsDay"] < 1) | (df["posObsDay"] >= 32),
             # Filter out invalid calendar dates
             lambda df: df["posObsDate"].isna(),
             # Filter out positions that are not numeric or outside the valid ranges

@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 import warnings
+from concurrent.futures import wait
 from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
@@ -227,14 +228,17 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
                 [7702986, 13, 7.5, 1988, -1.0, 274.0, 0.0],  # month 13
                 [7702986, 2, 30.5, 1988, -1.0, 274.0, 0.0],  # February 30
                 [7702986, 3, 0.5, 1988, -1.0, 274.0, 0.0],  # day 0
+                # Values that pandas would turn into a valid date
+                [7702986, -89, 7.5, 1988, -1.0, 274.0, 0.0],  # negative month
+                [7702986, 3, 107.5, 1988, -1.0, 274.0, 0.0],  # day 107
             ]
         )
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            result = gdp_position._process_chunk(chunk, 0, 4, _metadata_df([7702986]), True)
+            result = gdp_position._process_chunk(chunk, 0, 6, _metadata_df([7702986]), True)
 
         np.testing.assert_array_equal(result[7702986]["obs_index"].values, [0])
-        self.assertTrue(any("Filters removed 3 rows" in str(x.message) for x in w))
+        self.assertTrue(any("Filters removed 5 rows" in str(x.message) for x in w))
 
     def test_truncated_row_only_removes_that_row(self):
         # A truncated row makes pandas read the month column as float (3.0, 3.0, NaN).
@@ -325,7 +329,18 @@ class gdp_position_parallel_get_tests(unittest.TestCase):
             with gzip.open(fp, "wt") as f:
                 f.write("\n".join(rows) + "\n")
 
-            with warnings.catch_warnings():
+            # One worker, so at most 2 chunks in flight; record the in-flight count at each wait.
+            in_flight = []
+
+            def recording_wait(fs, **kwargs):
+                in_flight.append(len(fs))
+                return wait(fs, **kwargs)
+
+            with (
+                warnings.catch_warnings(),
+                patch.object(gdp_position.os, "cpu_count", return_value=2),
+                patch.object(gdp_position, "wait", recording_wait),
+            ):
                 warnings.simplefilter("ignore")
                 datasets_ = asyncio.run(
                     gdp_position._parallel_get(
@@ -336,6 +351,10 @@ class gdp_position_parallel_get_tests(unittest.TestCase):
                         max_chunks=None,
                     )
                 )
+
+        # 5 chunks of 1 row: the reader waits for a result each time 2 chunks are in flight.
+        self.assertGreaterEqual(len(in_flight), 3)
+        self.assertLessEqual(max(in_flight), 2)
 
         by_id = {int(ds["id"].values[0]): ds for ds in datasets_}
         self.assertEqual(set(by_id), {1, 2})
