@@ -27,7 +27,7 @@ import pathlib
 import unittest
 
 import numpy as np
-from scipy import integrate
+from scipy import integrate  # type: ignore[import-untyped]
 
 from clouddrift.ridges import ridge_analysis
 from clouddrift.wavelet import morse_wavelet_transform

@@ -17,7 +17,7 @@ converted into a compact ``.npz`` for the test suite rather than committed as MA
 
 import numpy as np
 import xarray as xr
-from scipy.io import savemat
+from scipy.io import savemat  # type: ignore[import-untyped]
 
 from clouddrift.wavelet import morse_logspace_freq
 

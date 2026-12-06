@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import xarray as xr
 from numpy.typing import NDArray
-from scipy import integrate
+from scipy import integrate  # type: ignore[import-untyped]
 
 
 def gradient_of_angle(
@@ -314,21 +314,24 @@ def find_ridge_points(
         Instantaneous frequency of the transform
     """
     # Accept a sequence of per-component transforms, e.g. (wx, wy)
-    if not isinstance(wavelet_transform, np.ndarray):
-        wavelet_transform = np.stack([np.asarray(w) for w in wavelet_transform], axis=0)
-    if wavelet_transform.ndim > 3:
+    transform: NDArray[np.complex128] = (
+        wavelet_transform
+        if isinstance(wavelet_transform, np.ndarray)
+        else np.stack([np.asarray(w) for w in wavelet_transform], axis=0)
+    )
+    if transform.ndim > 3:
         raise ValueError(
             "wavelet_transform must have shape (scale, time) or (n_signals, scale, time); "
-            f"got shape {wavelet_transform.shape}"
+            f"got shape {transform.shape}"
         )
     # A single-component transform is treated as univariate
-    if wavelet_transform.ndim == 3 and wavelet_transform.shape[0] == 1:
-        wavelet_transform = wavelet_transform[0]
-    is_multivariate = wavelet_transform.ndim == 3
+    if transform.ndim == 3 and transform.shape[0] == 1:
+        transform = transform[0]
+    is_multivariate = transform.ndim == 3
 
     # Handle empty arrays
-    if wavelet_transform.size == 0:
-        empty_shape = wavelet_transform.shape[-2:] if is_multivariate else wavelet_transform.shape
+    if transform.size == 0:
+        empty_shape = transform.shape[-2:] if is_multivariate else transform.shape
         return (
             np.zeros(empty_shape, dtype=bool),
             np.zeros(empty_shape, dtype=np.float64),
@@ -340,13 +343,11 @@ def find_ridge_points(
     if is_multivariate:
         # Multivariate case: joint moments over the leading (component) axis, time last
         amplitude, inst_frequency = calculate_multivariate_inst_moments(
-            wavelet_transform, time_axis=-1, joint_axis=0
+            transform, time_axis=-1, joint_axis=0
         )[:2]
     else:
         # Univariate case
-        amplitude, inst_frequency = calculate_univariate_inst_moments(wavelet_transform, axis=-1)[
-            :2
-        ]
+        amplitude, inst_frequency = calculate_univariate_inst_moments(transform, axis=-1)[:2]
 
     # Determine ridge quantity based on ridge type
     if ridge_type.lower().startswith("amp"):
@@ -364,10 +365,10 @@ def find_ridge_points(
     # Handle univariate and multivariate cases
     if is_multivariate:
         # Calculate magnitude
-        transform_magnitude = np.abs(wavelet_transform)
+        transform_magnitude = np.abs(transform)
 
         # Compute power-weighted phase average over the component axis
-        weight_sum = np.sum(transform_magnitude * wavelet_transform, axis=0)
+        weight_sum = np.sum(transform_magnitude * transform, axis=0)
         weight_total = np.sum(transform_magnitude**2, axis=0)
 
         # Safe division for weighted average
@@ -380,7 +381,7 @@ def find_ridge_points(
         joint_phase = np.angle(phase_average)
         processed_transform = joint_magnitude * np.exp(1j * joint_phase)
     else:
-        processed_transform = wavelet_transform
+        processed_transform = transform
 
     # Define ridge points array
     ridge_points = np.zeros(ridge_quantity.shape, dtype=bool)
