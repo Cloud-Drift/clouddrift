@@ -7,7 +7,14 @@ import os
 import tempfile
 import warnings
 from collections import defaultdict
-from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    Future,
+    ProcessPoolExecutor,
+    ThreadPoolExecutor,
+    as_completed,
+    wait,
+)
 from typing import Callable
 
 import numpy as np
@@ -434,6 +441,12 @@ def _preprocess(id_, **kwargs) -> xr.Dataset:
 
         md_variables.update({md_var: var.astype(_VAR_DTYPES.get(md_var))})
 
+    # RaggedArray.allocate takes the string width of the first drifter, so all drifters must
+    # share the same width for buoys_type, otherwise longer types (e.g. "SVPBW") get truncated.
+    buoys_type_width = kwargs.get("buoys_type_width")
+    if buoys_type_width is not None:
+        md_variables["buoys_type"] = md_variables["buoys_type"].astype(f"<U{buoys_type_width}")
+
     variables = {k: (["traj"], md_variables[k]) for k in md_variables}
     data_vars = {var: (["obs"], traj_data_df[[var]].values.flatten()) for var in _DATA_VARS}
 
@@ -504,23 +517,56 @@ def _process_chunk(
 ) -> dict[int, xr.Dataset]:
     """Process each dataframe chunk. Return a dictionary mapping each drifter to a unique xarray Dataset."""
 
-    # Transform the initial dataframe filtering out rows with really anomolous values
-    # examples include: years in the future, years way in the past before GDP program, etc...
     preremove_df_chunk = df_chunk.assign(obs_index=np.arange(start_idx, end_idx))
+
+    # A drogue value that cannot be read as a number (e.g. with more than one decimal point)
+    # marks a corrupted row, which is removed.
+    preremove_df_chunk["drogue_unreadable"] = (
+        preremove_df_chunk["drogue"].notna()
+        & pd.to_numeric(preremove_df_chunk["drogue"], errors="coerce").isna()
+    )
+
+    # Convert every column to numbers first. Malformed tokens become NaN, and the values are
+    # cast from these numbers: casting the original values would fail on valid tokens such as
+    # "3.0" whenever a malformed token (or a truncated row) in the chunk makes pandas read the
+    # column as text or as floats.
+    for col in _INPUT_COLS:
+        preremove_df_chunk[col] = pd.to_numeric(preremove_df_chunk[col], errors="coerce")
+
+    current_year = datetime.datetime.now().year
+
+    def not_whole_number(values: pd.Series) -> pd.Series:
+        return values.isna() | (values % 1 != 0)
+
+    def invalid_date(df: pd.DataFrame, year: str, month: str, day: str) -> pd.Series:
+        """Invalid, future or negative years, and impossible dates (e.g. month 13, February 30)."""
+        calendar_date = pd.to_datetime(
+            pd.DataFrame({"year": df[year], "month": df[month], "day": np.floor(df[day])}),
+            errors="coerce",
+        )
+        return (
+            not_whole_number(df[year])
+            | (df[year] > current_year)
+            | (df[year] < 0)
+            | not_whole_number(df[month])
+            | calendar_date.isna()
+        )
+
     df_chunk = _apply_remove(
         preremove_df_chunk,
         filters=[
-            # Filter out year values that are in the future or predating the GDP program
-            lambda df: (df["posObsYear"] > datetime.datetime.now().year) | (df["posObsYear"] < 0),
-            lambda df: (df["senObsYear"] > datetime.datetime.now().year) | (df["senObsYear"] < 0),
-            # Filter out month values that contain non-numeric characters
-            lambda df: df["senObsMonth"].astype(np.str_).str.contains(r"[\D]"),
-            lambda df: df["posObsMonth"].astype(np.str_).str.contains(r"[\D]"),
-            # Filter out drogue values that cannot be interpret as floating point values.
-            # (e.g. - have more than one decimal point)
-            lambda df: df["drogue"].astype(np.str_).str.match(r"(\d+[\.]+){2,}"),
+            # Filter out drifter ids that are not whole numbers
+            lambda df: not_whole_number(df["id"]),
+            # Filter out invalid dates
+            lambda df: invalid_date(df, "posObsYear", "posObsMonth", "posObsDay"),
+            lambda df: invalid_date(df, "senObsYear", "senObsMonth", "senObsDay"),
+            # Filter out drogue values that cannot be interpreted as floating point values
+            lambda df: df["drogue_unreadable"],
         ],
     )
+
+    if len(df_chunk) > 0:
+        df_chunk = df_chunk.drop(["drogue_unreadable"], axis=1)
 
     drifter_ds_map = dict[int, xr.Dataset]()
 
@@ -554,14 +600,22 @@ def _process_chunk(
 
     if len(ids_with_md) < len(ids_in_data):
         warnings.warn(
-            "Chunk has drifter ids not found in the metadata table. " + "Using fill values"
-            if use_fill_values
-            else "Ignoring data observations"
+            "Chunk has drifter ids not found in the metadata table. "
+            + ("Using fill values" if use_fill_values else "Ignoring data observations")
             + f" for missing metadata ids: {np.setdiff1d(ids_in_data, ids_with_md)}."
         )
 
+    ids_to_keep = ids_in_data if use_fill_values else ids_with_md
+    if len(ids_to_keep) == 0:
+        return drifter_ds_map
+
+    buoys_type_width = max(
+        [len(_VARS_FILL_MAP["buoys_type"])]
+        + gdp_metadata_df["buoys_type"].astype(str).str.len().tolist()
+    )
+
     ra = RaggedArray.from_files(
-        indices=ids_in_data if use_fill_values else ids_with_md,
+        indices=ids_to_keep,
         preprocess_func=_preprocess,
         rowsize_func=_rowsize,
         name_coords=_COORDS,
@@ -571,11 +625,12 @@ def _process_chunk(
         md_df=gdp_metadata_df,
         data_df=df_chunk,
         use_fill_values=use_fill_values,
+        buoys_type_width=buoys_type_width,
         tqdm=dict(disable=True),
     )
     ds = ra.to_xarray()
 
-    for id_ in ids_with_md:
+    for id_ in ids_to_keep:
         id_f_ds = subset(ds, dict(id=id_), row_dim_name="traj")
         drifter_ds_map[id_] = id_f_ds
     return drifter_ds_map
@@ -625,7 +680,8 @@ async def _parallel_get(
     max_chunks: int | None,
 ) -> list[xr.Dataset]:
     """Parallel process dataset in chunks leveraging multiprocessing."""
-    max_workers = (os.cpu_count() or 0) // 2
+    max_workers = max(1, (os.cpu_count() or 0) // 2)
+    max_pending = 2 * max_workers
     with ProcessPoolExecutor(max_workers=max_workers) as ppe:
         drifter_chunked_datasets: dict[int, list[xr.Dataset]] = defaultdict(list)
         start_idx = 0
@@ -647,42 +703,48 @@ async def _parallel_get(
                 chunksize=chunk_size,
             )
 
-            joblist = list[Future]()
-            jobmap = dict[Future, pd.DataFrame]()
-            for idx, chunk in enumerate(file_chunks):
-                if max_chunks is not None and idx >= max_chunks:
-                    break
-                ajob = ppe.submit(
-                    _process_chunk,
-                    chunk,
-                    start_idx,
-                    start_idx + len(chunk),
-                    gdp_metadata_df,
-                    use_fill_values,
-                )
-                start_idx += len(chunk)
-                jobmap[ajob] = chunk
-                joblist.append(ajob)
-
             bar = tqdm(
                 desc="Processing file chunks",
                 unit="chunk",
                 ncols=80,
-                total=len(joblist),
                 position=1,
             )
 
-            for ajob in as_completed(jobmap.keys()):
-                if (exc := ajob.exception()) is not None:
-                    chunk = jobmap[ajob]
-                    _logger.warn(f"bad chunk detected, exception: {ajob.exception()}")
-                    raise exc
+            def collect(done: set[Future]) -> None:
+                for ajob in done:
+                    if (exc := ajob.exception()) is not None:
+                        _logger.warning(f"bad chunk detected, exception: {exc}")
+                        raise exc
 
-                job_drifter_ds_map: dict[int, xr.Dataset] = ajob.result()
-                for id_ in job_drifter_ds_map.keys():
-                    drifter_ds = job_drifter_ds_map[id_]
-                    drifter_chunked_datasets[id_].append(drifter_ds)
-                bar.update()
+                    job_drifter_ds_map: dict[int, xr.Dataset] = ajob.result()
+                    for id_, drifter_ds in job_drifter_ds_map.items():
+                        drifter_chunked_datasets[id_].append(drifter_ds)
+                    bar.update()
+
+            # Keep a bounded number of chunks in flight, so that the raw data held in memory
+            # is limited by chunk_size rather than by the size of the file.
+            pending: set[Future] = set()
+            for idx, chunk in enumerate(file_chunks):
+                if max_chunks is not None and idx >= max_chunks:
+                    break
+                pending.add(
+                    ppe.submit(
+                        _process_chunk,
+                        chunk,
+                        start_idx,
+                        start_idx + len(chunk),
+                        gdp_metadata_df,
+                        use_fill_values,
+                    )
+                )
+                start_idx += len(chunk)
+                if len(pending) >= max_pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    collect(done)
+
+            done, _ = wait(pending)
+            collect(done)
+            bar.close()
 
         combine_jobmap = dict[Future, int]()
         for id_ in drifter_chunked_datasets.keys():
@@ -691,7 +753,6 @@ async def _parallel_get(
             combine_job = ppe.submit(_combine_chunked_drifter_datasets, datasets)
             combine_jobmap[combine_job] = id_
 
-        bar.close()
         bar = tqdm(
             desc="merging drifter chunks",
             unit="drifter",
@@ -699,8 +760,6 @@ async def _parallel_get(
             total=len(drifter_chunked_datasets.keys()),
             position=2,
         )
-
-        os.makedirs(os.path.join(tmp_path, "drifters"), exist_ok=True)
 
         drifter_datasets = list[xr.Dataset]()
         for combine_job in as_completed(combine_jobmap.keys()):
