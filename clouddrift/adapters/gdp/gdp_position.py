@@ -222,14 +222,18 @@ def _process_chunk(
     preremove_df_chunk["posObsYear_numeric"] = pd.to_numeric(
         preremove_df_chunk["posObsYear"], errors="coerce"
     )
-    preremove_df_chunk["posObsMonth_str"] = preremove_df_chunk["posObsMonth"].astype(str)
+    # Numeric month: a truncated row makes pandas read the whole column as float (3.0), so
+    # months are checked as numbers rather than as text.
+    preremove_df_chunk["posObsMonth_numeric"] = pd.to_numeric(
+        preremove_df_chunk["posObsMonth"], errors="coerce"
+    )
     # Calendar date (without the day fraction); invalid dates (e.g. month 13, February 30)
     # become NaT and are filtered out below instead of failing the datetime parsing.
     preremove_df_chunk["posObsDate"] = pd.to_datetime(
         pd.DataFrame(
             {
                 "year": preremove_df_chunk["posObsYear_numeric"],
-                "month": pd.to_numeric(preremove_df_chunk["posObsMonth"], errors="coerce"),
+                "month": preremove_df_chunk["posObsMonth_numeric"],
                 "day": np.floor(pd.to_numeric(preremove_df_chunk["posObsDay"], errors="coerce")),
             }
         ),
@@ -251,8 +255,8 @@ def _process_chunk(
                 | (df["posObsYear_numeric"] > current_year)
                 | (df["posObsYear_numeric"] < 0)
             ),
-            # Filter out month values that contain non-numeric characters
-            lambda df: df["posObsMonth_str"].str.contains(r"[^\d]", na=False),
+            # Filter out month values that are not numeric or not whole numbers
+            lambda df: df["posObsMonth_numeric"].isna() | (df["posObsMonth_numeric"] % 1 != 0),
             # Filter out invalid calendar dates
             lambda df: df["posObsDate"].isna(),
             # Filter out positions that are not numeric or outside the valid ranges
@@ -273,7 +277,7 @@ def _process_chunk(
         df_chunk = df_chunk.drop(
             [
                 "posObsYear_numeric",
-                "posObsMonth_str",
+                "posObsMonth_numeric",
                 "posObsDate",
                 "latitude_numeric",
                 "longitude_numeric",

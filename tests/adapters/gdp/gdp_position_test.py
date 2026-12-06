@@ -1,5 +1,6 @@
 import asyncio
 import gzip
+import io
 import os
 import tempfile
 import unittest
@@ -234,6 +235,34 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
 
         np.testing.assert_array_equal(result[7702986]["obs_index"].values, [0])
         self.assertTrue(any("Filters removed 3 rows" in str(x.message) for x in w))
+
+    def test_truncated_row_only_removes_that_row(self):
+        # A truncated row makes pandas read the month column as float (3.0, 3.0, NaN).
+        raw = "1 3 7.5 1988 1.0 200.0 0\n1 3 7.75 1988 1.1 200.1 1\n1\n"
+        chunk = pd.read_csv(
+            io.StringIO(raw), sep=r"\s+", header=None, names=gdp_position._INPUT_COLS
+        )
+        self.assertEqual(chunk["posObsMonth"].dtype, np.float64)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = gdp_position._process_chunk(chunk, 0, 3, _metadata_df([1]), True)
+
+        np.testing.assert_array_equal(result[1]["obs_index"].values, [0, 1])
+        self.assertTrue(any("Filters removed 1 rows" in str(x.message) for x in w))
+
+    def test_non_integer_months_are_filtered(self):
+        chunk = _raw_chunk(
+            [
+                [1, 3, 7.5, 1988, 1.0, 200.0, 0.0],
+                [1, 3.5, 7.5, 1988, 1.0, 200.0, 0.0],
+                [1, "3a", 7.5, 1988, 1.0, 200.0, 0.0],
+            ]
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = gdp_position._process_chunk(chunk, 0, 3, _metadata_df([1]), True)
+
+        np.testing.assert_array_equal(result[1]["obs_index"].values, [0])
 
     def test_buoys_type_not_truncated(self):
         md = _metadata_df([1, 2, 3])
