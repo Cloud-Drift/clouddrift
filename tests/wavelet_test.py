@@ -19,6 +19,10 @@ if __name__ == "__main__":
 
 
 class morse_wavelet_transform_tests(unittest.TestCase):
+    def setUp(self):
+        # Fixed seed so that any failure with random inputs can be reproduced.
+        np.random.seed(0)
+
     def test_morse_wavelet_transform_real(self):
         length = 1023
         radian_frequency = 2 * np.pi / np.logspace(np.log10(10), np.log10(100), 50)
@@ -93,6 +97,25 @@ class morse_wavelet_transform_tests(unittest.TestCase):
 
 
 class wavelet_transform_tests(unittest.TestCase):
+    def setUp(self):
+        # Fixed seed so that any failure with random inputs can be reproduced.
+        np.random.seed(0)
+
+    def test_wavelet_transform_keeps_input_precision(self):
+        radian_frequency = 2 * np.pi / np.logspace(np.log10(10), np.log10(100), 5)
+        wavelet, _ = morse_wavelet(128, 3, 10, radian_frequency)
+        expected = {
+            np.float32: np.complex64,
+            np.complex64: np.complex64,
+            np.float64: np.complex128,
+            np.complex128: np.complex128,
+            np.int64: np.complex128,
+        }
+        for in_dtype, out_dtype in expected.items():
+            with self.subTest(dtype=np.dtype(in_dtype).name):
+                x = np.ones(128, dtype=in_dtype)
+                self.assertEqual(wavelet_transform(x, wavelet).dtype, out_dtype)
+
     def test_wavelet_transform_boundary(self):
         length = 2001
         radian_frequency = 2 * np.pi / np.logspace(np.log10(10), np.log10(100), 50)
@@ -348,6 +371,10 @@ class morse_amplitude_tests(unittest.TestCase):
 
 
 class morse_spherical_wavelet_transform_tests(unittest.TestCase):
+    def setUp(self):
+        # Fixed seed so that any failure with random inputs can be reproduced.
+        np.random.seed(0)
+
     def test_morse_spherical_wavelet_transform_basic(self):
         """Test basic functionality with simple lat/lon arrays"""
         length = 256

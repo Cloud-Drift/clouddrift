@@ -326,8 +326,9 @@ def wavelet_transform(
         (1, order_length, freq_length, 1),
     )
 
-    # finally the transform; return precision of input `x``; central part only
-    complex_dtype = np.cdouble if x.dtype == np.single else np.csingle
+    # finally the transform; return precision of input `x` (complex64 for float32 or
+    # complex64 input, complex128 otherwise); central part only
+    complex_dtype = np.result_type(x.dtype, np.csingle)
     wtx = np.fft.ifft(X_ * np.conj(_wavelet_fft)).astype(complex_dtype)
     wtx = wtx[..., index]
 
