@@ -20,7 +20,7 @@ import os
 import tempfile
 import warnings
 from collections import defaultdict
-from concurrent.futures import Future, ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, as_completed, wait
 
 import numpy as np
 import pandas as pd
@@ -185,6 +185,12 @@ def _preprocess(id_, **kwargs) -> xr.Dataset:
 
         md_variables.update({md_var: var.astype(_VAR_DTYPES.get(md_var))})
 
+    # RaggedArray.allocate takes the string width of the first drifter, so all drifters must
+    # share the same width for buoys_type, otherwise longer types (e.g. "SVPBW") get truncated.
+    buoys_type_width = kwargs.get("buoys_type_width")
+    if buoys_type_width is not None:
+        md_variables["buoys_type"] = md_variables["buoys_type"].astype(f"<U{buoys_type_width}")
+
     variables = {k: (["traj"], md_variables[k]) for k in md_variables}
     data_vars = {var: (["obs"], traj_data_df[[var]].values.flatten()) for var in _DATA_VARS}
 
@@ -217,6 +223,18 @@ def _process_chunk(
         preremove_df_chunk["posObsYear"], errors="coerce"
     )
     preremove_df_chunk["posObsMonth_str"] = preremove_df_chunk["posObsMonth"].astype(str)
+    # Calendar date (without the day fraction); invalid dates (e.g. month 13, February 30)
+    # become NaT and are filtered out below instead of failing the datetime parsing.
+    preremove_df_chunk["posObsDate"] = pd.to_datetime(
+        pd.DataFrame(
+            {
+                "year": preremove_df_chunk["posObsYear_numeric"],
+                "month": pd.to_numeric(preremove_df_chunk["posObsMonth"], errors="coerce"),
+                "day": np.floor(pd.to_numeric(preremove_df_chunk["posObsDay"], errors="coerce")),
+            }
+        ),
+        errors="coerce",
+    )
     preremove_df_chunk["latitude_numeric"] = pd.to_numeric(
         preremove_df_chunk["latitude"], errors="coerce"
     )
@@ -235,6 +253,8 @@ def _process_chunk(
             ),
             # Filter out month values that contain non-numeric characters
             lambda df: df["posObsMonth_str"].str.contains(r"[^\d]", na=False),
+            # Filter out invalid calendar dates
+            lambda df: df["posObsDate"].isna(),
             # Filter out positions that are not numeric or outside the valid ranges
             lambda df: (
                 df["latitude_numeric"].isna()
@@ -254,6 +274,7 @@ def _process_chunk(
             [
                 "posObsYear_numeric",
                 "posObsMonth_str",
+                "posObsDate",
                 "latitude_numeric",
                 "longitude_numeric",
             ],
@@ -293,8 +314,17 @@ def _process_chunk(
             + f" for missing metadata ids: {np.setdiff1d(ids_in_data, ids_with_md)}."
         )
 
+    ids_to_keep = ids_in_data if use_fill_values else ids_with_md
+    if len(ids_to_keep) == 0:
+        return drifter_ds_map
+
+    buoys_type_width = max(
+        [len(_VARS_FILL_MAP["buoys_type"])]
+        + gdp_metadata_df["buoys_type"].astype(str).str.len().tolist()
+    )
+
     ra = RaggedArray.from_files(
-        indices=ids_in_data if use_fill_values else ids_with_md,
+        indices=ids_to_keep,
         preprocess_func=_preprocess,
         rowsize_func=_rowsize,
         name_coords=_COORDS,
@@ -304,11 +334,12 @@ def _process_chunk(
         md_df=gdp_metadata_df,
         data_df=df_chunk,
         use_fill_values=use_fill_values,
+        buoys_type_width=buoys_type_width,
         tqdm=dict(disable=True),
     )
     ds = ra.to_xarray()
 
-    for id_ in ids_in_data if use_fill_values else ids_with_md:
+    for id_ in ids_to_keep:
         drifter_ds_map[id_] = subset(ds, dict(id=id_), row_dim_name="traj")
     return drifter_ds_map
 
@@ -352,6 +383,7 @@ async def _parallel_get(
 ) -> list[xr.Dataset]:
     """Parallel process dataset in chunks leveraging multiprocessing."""
     max_workers = max(1, (os.cpu_count() or 0) // 2)
+    max_pending = 2 * max_workers
     with ProcessPoolExecutor(max_workers=max_workers) as ppe:
         drifter_chunked_datasets: dict[int, list[xr.Dataset]] = defaultdict(list)
         start_idx = 0
@@ -373,37 +405,47 @@ async def _parallel_get(
                 chunksize=chunk_size,
             )
 
-            jobmap = dict[Future, pd.DataFrame]()
-            for idx, chunk in enumerate(file_chunks):
-                if max_chunks is not None and idx >= max_chunks:
-                    break
-                ajob = ppe.submit(
-                    _process_chunk,
-                    chunk,
-                    start_idx,
-                    start_idx + len(chunk),
-                    gdp_metadata_df,
-                    use_fill_values,
-                )
-                start_idx += len(chunk)
-                jobmap[ajob] = chunk
-
             bar = tqdm(
                 desc="Processing file chunks",
                 unit="chunk",
                 ncols=80,
-                total=len(jobmap),
                 position=1,
             )
-            for ajob in as_completed(jobmap.keys()):
-                if (exc := ajob.exception()) is not None:
-                    _logger.warning(f"bad chunk detected, exception: {exc}")
-                    raise exc
 
-                job_drifter_ds_map: dict[int, xr.Dataset] = ajob.result()
-                for id_, drifter_ds in job_drifter_ds_map.items():
-                    drifter_chunked_datasets[id_].append(drifter_ds)
-                bar.update()
+            def collect(done: set[Future]) -> None:
+                for ajob in done:
+                    if (exc := ajob.exception()) is not None:
+                        _logger.warning(f"bad chunk detected, exception: {exc}")
+                        raise exc
+
+                    job_drifter_ds_map: dict[int, xr.Dataset] = ajob.result()
+                    for id_, drifter_ds in job_drifter_ds_map.items():
+                        drifter_chunked_datasets[id_].append(drifter_ds)
+                    bar.update()
+
+            # Keep a bounded number of chunks in flight, so that the raw data held in memory
+            # is limited by chunk_size rather than by the size of the file.
+            pending: set[Future] = set()
+            for idx, chunk in enumerate(file_chunks):
+                if max_chunks is not None and idx >= max_chunks:
+                    break
+                pending.add(
+                    ppe.submit(
+                        _process_chunk,
+                        chunk,
+                        start_idx,
+                        start_idx + len(chunk),
+                        gdp_metadata_df,
+                        use_fill_values,
+                    )
+                )
+                start_idx += len(chunk)
+                if len(pending) >= max_pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    collect(done)
+
+            done, _ = wait(pending)
+            collect(done)
             bar.close()
 
         combine_jobmap = {

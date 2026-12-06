@@ -374,7 +374,8 @@ def gdp_position(
         This is mainly used to skip downloading files if the remote doesn't provide the HTTP  Last-Modified header.
     use_fill_values: bool, True (default)
         When True, missing metadata fields are replaced with fill values. When False and no metadata
-        is found for a given drifter its observations are ignored.
+        is found for a given drifter its observations are ignored. The two cases are cached
+        in separate files.
     decode_times : bool, True (default)
         If True, decode the time coordinate into a datetime object. If False, the time
         coordinate will be an int64 or float64 array of increments since the origin
@@ -393,8 +394,10 @@ def gdp_position(
     >>> ds = gdp_position()
     """
     file_selection_label = "all" if max is None else f"first-{max}"
+    # Without fill values, drifters missing from the metadata are dropped: cache separately.
+    fill_label = "" if use_fill_values else "_nofill"
     return _dataset_filecache(
-        f"gdpposition_agg_{file_selection_label}.zarr",
+        f"gdpposition_agg_{file_selection_label}{fill_label}.zarr",
         decode_times,
         lambda: adapters.gdp_position.to_raggedarray(
             tmp_path, skip_download, max, use_fill_values=use_fill_values

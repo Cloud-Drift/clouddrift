@@ -1,4 +1,7 @@
+import asyncio
+import gzip
 import os
+import tempfile
 import unittest
 import warnings
 from unittest.mock import AsyncMock, Mock, patch
@@ -208,6 +211,82 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
 
         self.assertEqual(set(result), {7702986})
 
+    def test_missing_metadata_only_without_fill_values(self):
+        chunk = _raw_chunk([[9999999, 3, 7.854, 1988, 10.0, 200.0, 1.0]])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = gdp_position._process_chunk(chunk, 0, 1, _metadata_df([7702986]), False)
+
+        self.assertEqual(result, {})
+
+    def test_invalid_dates_are_filtered(self):
+        chunk = _raw_chunk(
+            [
+                [7702986, 3, 7.854, 1988, -1.378, 274.888, 0.0],
+                [7702986, 13, 7.5, 1988, -1.0, 274.0, 0.0],  # month 13
+                [7702986, 2, 30.5, 1988, -1.0, 274.0, 0.0],  # February 30
+                [7702986, 3, 0.5, 1988, -1.0, 274.0, 0.0],  # day 0
+            ]
+        )
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = gdp_position._process_chunk(chunk, 0, 4, _metadata_df([7702986]), True)
+
+        np.testing.assert_array_equal(result[7702986]["obs_index"].values, [0])
+        self.assertTrue(any("Filters removed 3 rows" in str(x.message) for x in w))
+
+    def test_buoys_type_not_truncated(self):
+        md = _metadata_df([1, 2, 3])
+        md["buoys_type"] = ["SVP", "SVPB", "SVPBW"]
+        chunk = _raw_chunk(
+            [
+                [1, 3, 7.5, 1988, 1.0, 200.0, 0.0],
+                [2, 3, 7.5, 1988, 1.0, 200.0, 0.0],
+                [3, 3, 7.5, 1988, 1.0, 200.0, 0.0],
+                [4, 3, 7.5, 1988, 1.0, 200.0, 0.0],  # no metadata: fill value "N/A"
+            ]
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = gdp_position._process_chunk(chunk, 0, 4, md, True)
+
+        types = {id_: str(ds["buoys_type"].values[0]) for id_, ds in result.items()}
+        self.assertEqual(types, {1: "SVP", 2: "SVPB", 3: "SVPBW", 4: "N/A"})
+
+
+class gdp_position_parallel_get_tests(unittest.TestCase):
+    def test_reads_file_in_bounded_chunks(self):
+        rows = [
+            "1 3 7.50000 1988 1.000 200.000 0",
+            "1 3 7.75000 1988 1.100 200.100 1",
+            "2 3 8.00000 1988 2.000 201.000 2",
+            "1 3 8.25000 1988 1.200 200.200 3",
+            "2 3 8.50000 1988 2.100 201.100 9",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = os.path.join(tmp, "buoydata_test_edited_pfiles.dat.gz")
+            with gzip.open(fp, "wt") as f:
+                f.write("\n".join(rows) + "\n")
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                datasets_ = asyncio.run(
+                    gdp_position._parallel_get(
+                        [fp],
+                        _metadata_df([1, 2]),
+                        chunk_size=1,
+                        use_fill_values=True,
+                        max_chunks=None,
+                    )
+                )
+
+        by_id = {int(ds["id"].values[0]): ds for ds in datasets_}
+        self.assertEqual(set(by_id), {1, 2})
+        np.testing.assert_array_equal(by_id[1]["obs_index"].values, [0, 1, 3])
+        np.testing.assert_array_equal(by_id[2]["obs_index"].values, [2, 4])
+        np.testing.assert_array_equal(by_id[1]["rowsize"].values, [3])
+        np.testing.assert_allclose(by_id[2]["quality_index"].values, [2, 9])
+
 
 class gdp_position_combine_tests(unittest.TestCase):
     def test_combines_chunks_in_row_order(self):
@@ -228,8 +307,10 @@ class gdp_position_dataset_tests(unittest.TestCase):
         with patch("clouddrift.datasets._dataset_filecache", filecache):
             ds = datasets.gdp_position(decode_times=False)
             datasets.gdp_position(max=1)
+            datasets.gdp_position(use_fill_values=False)
 
         self.assertIs(ds, expected)
         self.assertEqual(filecache.call_args_list[0].args[0], "gdpposition_agg_all.zarr")
         self.assertFalse(filecache.call_args_list[0].args[1])
         self.assertEqual(filecache.call_args_list[1].args[0], "gdpposition_agg_first-1.zarr")
+        self.assertEqual(filecache.call_args_list[2].args[0], "gdpposition_agg_all_nofill.zarr")
