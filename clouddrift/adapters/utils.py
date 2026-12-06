@@ -84,6 +84,14 @@ def download_with_progress(
     ] = dict()
     bar = None
 
+    # Files already on disk before this call are never deleted on failure: a failed download
+    # leaves them untouched since downloads are written to a temporary file first.
+    preexisting = {
+        request[1]
+        for request in download_map
+        if isinstance(request[1], str) and os.path.exists(request[1])
+    }
+
     for request in download_map:
         if len(request) > 2:
             src, dst, exp_size = request
@@ -126,12 +134,16 @@ def download_with_progress(
               any created resources."
         )
         for x in futures.keys():
-            src, dst = futures[x]
-
             if not x.done():
                 x.cancel()
 
-            if isinstance(dst, (str,)) and os.path.exists(dst):
+        # Let the downloads already running finish before cleaning up their files.
+        executor.shutdown(True)
+
+        # Only remove the files created by this call.
+        for x in futures.keys():
+            src, dst = futures[x]
+            if isinstance(dst, (str,)) and dst not in preexisting and os.path.exists(dst):
                 os.remove(dst)
         raise e
     finally:
@@ -182,6 +194,7 @@ def _download_with_progress(
     bar: tqdm | None = None
     resp: requests.Response | None = None
     buffer: BufferedWriter | BufferedIOBase | None = None
+    temp_output: str | None = None
 
     try:
         resp = requests.get(url, headers=_BROWSER_HEADERS, timeout=60, stream=True)
@@ -240,6 +253,9 @@ def _download_with_progress(
             resp.close()
         if buffer is not None and isinstance(output, str):
             buffer.close()
+        # Remove a partial download left by a failure (after a success it was renamed).
+        if temp_output is not None and os.path.exists(temp_output):
+            os.remove(temp_output)
         if bar is not None:
             bar.close()
 
