@@ -28,10 +28,13 @@ def _sensor_row(id_, month, day, year, drogue="1.0", sst="20.5"):
     return f"{id_} {month} {day} {year} {drogue} {sst} 12.0 0 0 0"
 
 
-def _source_row(id_, month, day, year, drogue="1.0", sst="20.5"):
-    # ID, position time, lat, lon, sensor time, drogue, SST, voltage, sensors 4-6, quality index
+def _source_row(id_, month, day, year, drogue="1.0", sst="20.5", sensor_time=None):
+    # ID, position time, lat, lon, sensor time, drogue, SST, voltage, sensors 4-6, quality index.
+    # The sensor time is the position time unless given as (month, day, year).
+    sen_month, sen_day, sen_year = sensor_time if sensor_time is not None else (month, day, year)
     return (
-        f"{id_} {month} {day} {year} 10.5 200.25 {month} {day} {year} {drogue} {sst} 12.0 0 0 0 2"
+        f"{id_} {month} {day} {year} 10.5 200.25 {sen_month} {sen_day} {sen_year} "
+        f"{drogue} {sst} 12.0 0 0 0 2"
     )
 
 
@@ -202,6 +205,37 @@ class gdp_source_chunk_tests(_ChunkProcessingTests, unittest.TestCase):
         np.testing.assert_array_equal(
             ds["position_datetime"].values, np.array(["1988-03-07T12:00"], dtype="datetime64[ns]")
         )
+
+    def test_position_and_sensor_times_are_parsed_separately(self):
+        row = self.make_row(1, 3, 7.5, 1988, sensor_time=(4, 9.25, 1989))
+        result, _ = self._process(self._chunk(row))
+        ds = result[1]
+        np.testing.assert_array_equal(
+            ds["position_datetime"].values, np.array(["1988-03-07T12:00"], dtype="datetime64[ns]")
+        )
+        np.testing.assert_array_equal(
+            ds["sensor_datetime"].values, np.array(["1989-04-09T06:00"], dtype="datetime64[ns]")
+        )
+
+    def test_invalid_position_or_sensor_date_alone_removes_row(self):
+        good = self.make_row(1, 3, 7.5, 1988)
+        invalid_dates = {
+            "month 13": (13, 7.5, 1988),
+            "February 30": (2, 30.5, 1988),
+            "negative month": (-89, 7.5, 1988),
+            "day 107": (3, 107.5, 1988),
+            "future year": (3, 7.5, 3000),
+        }
+        for name, (month, day, year) in invalid_dates.items():
+            for which in ("position", "sensor"):
+                with self.subTest(date=name, invalid=which):
+                    if which == "position":
+                        row = self.make_row(1, month, day, year, sensor_time=(3, 7.6, 1988))
+                    else:
+                        row = self.make_row(1, 3, 7.6, 1988, sensor_time=(month, day, year))
+                    result, messages = self._process(self._chunk(good, row))
+                    self.assertEqual(self._kept(result), [0])
+                    self.assertIn("Filters removed 1 rows from chunk", messages)
 
 
 class gdp_datasets_cache_name_tests(unittest.TestCase):
