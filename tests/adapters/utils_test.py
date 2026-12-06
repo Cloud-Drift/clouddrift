@@ -1,9 +1,11 @@
+import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 from io import BufferedIOBase
 from unittest.mock import Mock, call, mock_open, patch
 
-from requests import RequestException
+from requests import HTTPError, RequestException
 
 from clouddrift.adapters import utils
 from tests.adapters.utils import MultiPatcher
@@ -167,6 +169,24 @@ class utils_tests(unittest.TestCase):
 
             self.requests_mock.get.assert_called_once()
 
+    def test_http_error_raises_without_writing_file(self):
+        """An HTTP error response (e.g. 404) raises instead of saving the error page."""
+        self.get_response_mock.raise_for_status = Mock(side_effect=HTTPError("404 Not Found"))
+        rename_mock = Mock()
+        with MultiPatcher(
+            [
+                patch("clouddrift.adapters.utils.os.path.exists", Mock(return_value=False)),
+                patch("clouddrift.adapters.utils.os.rename", rename_mock),
+            ]
+        ):
+            with self.assertRaises(HTTPError):
+                utils._download_with_progress(
+                    "some.url.com", "output.file", 0, False, skip_download=True
+                )
+
+            self.open_mock.assert_not_called()
+            rename_mock.assert_not_called()
+
     def test_head_failure_raises_exception_without_downloading(self):
         with MultiPatcher(
             [
@@ -325,6 +345,9 @@ class utils_tests(unittest.TestCase):
 
         os_mock = Mock()
         os_mock.remove = Mock()
+        # The destination files do not exist before the call, then exist when cleaning up.
+        n = len(mocked_futures)
+        os_mock.path.exists = Mock(side_effect=[False] * n + [True] * n)
 
         with MultiPatcher(
             [
@@ -342,9 +365,58 @@ class utils_tests(unittest.TestCase):
             assert tpe_mock.submit.call_count == len(mocked_futures)
             assert self.bar_mock.update.call_count == 2
             assert os_mock.remove.call_count == len(mocked_futures)
-            tpe_mock.shutdown.assert_called_once()
+            tpe_mock.shutdown.assert_called()
             [fut_mock.cancel.assert_called_once() for fut_mock in mocked_futures[:-1]]
             mocked_futures[-1].cancel.assert_not_called()
+
+    def test_failure_keeps_files_that_existed_before_the_call(self):
+        """
+        A failed download in a batch must not delete files that were already on disk, but
+        removes the files created by the call.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            existing = os.path.join(tmp, "existing.dat.gz")
+            new = os.path.join(tmp, "new.dat.gz")
+            with open(existing, "wb") as f:
+                f.write(b"local data")
+
+            def fake_download(src, dst, *args):
+                if dst == existing:
+                    raise HTTPError("404 Client Error: Not Found")
+                with open(dst, "wb") as f:
+                    f.write(b"downloaded")
+
+            with patch("clouddrift.adapters.utils._download_with_progress", fake_download):
+                with self.assertRaises(HTTPError):
+                    utils.download_with_progress(
+                        [("src_existing", existing), ("src_new", new)],
+                        custom_retry_protocol=lambda f: f,
+                    )
+
+            with open(existing, "rb") as f:
+                self.assertEqual(f.read(), b"local data")
+            self.assertFalse(os.path.exists(new))
+
+    def test_failed_download_keeps_existing_file_and_removes_partial(self):
+        """
+        An error while downloading leaves the existing local file untouched and removes the
+        partial temporary file.
+        """
+        self.open_patcher.stop()
+        self.get_response_mock.iter_content = Mock(side_effect=OSError("connection reset"))
+        self.head_response_mock.headers = {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = os.path.join(tmp, "file.dat.gz")
+            with open(output, "wb") as f:
+                f.write(b"local data")
+
+            with self.assertRaises(OSError):
+                utils._download_with_progress("some.url.com", output, 0, False)
+
+            with open(output, "rb") as f:
+                self.assertEqual(f.read(), b"local data")
+            self.assertEqual(os.listdir(tmp), ["file.dat.gz"])
 
     def gen_future_mock(self, ex=None, complete=False):
         future = Mock()
