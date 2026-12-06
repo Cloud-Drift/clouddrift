@@ -103,10 +103,14 @@ class _ChunkProcessingTests:
             self.make_row(1, 13, 7.5, 1988),  # month 13
             self.make_row(1, 2, 30.5, 1988),  # February 30
             self.make_row(1, 3, 7.5, 3000),  # year in the future
+            # Values that pandas would turn into a valid date
+            self.make_row(1, -89, 7.5, 1988),  # negative month
+            self.make_row(1, 3, 107.5, 1988),  # day 107
+            self.make_row(1, 3, 0.5, 1988),  # day 0
         )
         result, messages = self._process(chunk)
         self.assertEqual(self._kept(result), [0])
-        self.assertIn("Filters removed 3 rows from chunk", messages)
+        self.assertIn("Filters removed 6 rows from chunk", messages)
 
     def test_truncated_row_only_removes_that_row(self):
         # The truncated row makes pandas read the month column as float (3.0, 3.0, NaN).
@@ -177,7 +181,8 @@ class gdp_source_chunk_tests(_ChunkProcessingTests, unittest.TestCase):
         ds = result[1]
         np.testing.assert_allclose(ds["latitude"].values, [10.5])
         np.testing.assert_allclose(ds["longitude"].values, [200.25])
-        np.testing.assert_allclose(ds["qualityIndex"].values, [2])
+        np.testing.assert_allclose(ds["quality_index"].values, [2])
+        self.assertNotIn("qualityIndex", ds)
         np.testing.assert_array_equal(
             ds["position_datetime"].values, np.array(["1988-03-07T12:00"], dtype="datetime64[ns]")
         )

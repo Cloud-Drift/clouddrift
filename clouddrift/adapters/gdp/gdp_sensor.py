@@ -397,11 +397,18 @@ def _process_chunk(
             pd.DataFrame({"year": df[year], "month": df[month], "day": np.floor(df[day])}),
             errors="coerce",
         )
+        # pandas can turn some out-of-range values into a valid date (e.g. month -89 or
+        # day 107), so the month and day ranges are checked explicitly as well.
         return (
             not_whole_number(df[year])
             | (df[year] > current_year)
             | (df[year] < 0)
             | not_whole_number(df[month])
+            | (df[month] < 1)
+            | (df[month] > 12)
+            | df[day].isna()
+            | (df[day] < 1)
+            | (df[day] >= 32)
             | calendar_date.isna()
         )
 

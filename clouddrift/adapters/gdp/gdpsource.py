@@ -45,7 +45,7 @@ _DATA_VARS = [
     "sensor4",
     "sensor5",
     "sensor6",
-    "qualityIndex",
+    "quality_index",
 ]
 
 _METADATA_VARS = [
@@ -109,7 +109,7 @@ _INPUT_COLS = [
     "sensor4",
     "sensor5",
     "sensor6",
-    "qualityIndex",
+    "quality_index",
 ]
 
 
@@ -120,7 +120,7 @@ _INPUT_COLS_DTYPES = {
     "posObsYear": np.int16,
     "latitude": np.float32,
     "longitude": np.float32,
-    "qualityIndex": np.float32,
+    "quality_index": np.float32,
     "senObsMonth": np.int8,
     "senObsDay": np.float64,
     "senObsYear": np.int16,
@@ -219,9 +219,10 @@ VARS_ATTRS: dict = {
         "units": "-",
         "comments": "placeholders for additional sensors such as barometers, salinity etc.",
     },
-    "qualityIndex": {
-        "long_name": "Quality Index",
+    "quality_index": {
+        "long_name": "Position quality index",
         "units": "-",
+        "comments": "Values as provided in the source files: typically 0 to 3 for Argos-based position observations and higher for GPS-based position observations",
     },
 }
 
@@ -544,11 +545,18 @@ def _process_chunk(
             pd.DataFrame({"year": df[year], "month": df[month], "day": np.floor(df[day])}),
             errors="coerce",
         )
+        # pandas can turn some out-of-range values into a valid date (e.g. month -89 or
+        # day 107), so the month and day ranges are checked explicitly as well.
         return (
             not_whole_number(df[year])
             | (df[year] > current_year)
             | (df[year] < 0)
             | not_whole_number(df[month])
+            | (df[month] < 1)
+            | (df[month] > 12)
+            | df[day].isna()
+            | (df[day] < 1)
+            | (df[day] >= 32)
             | calendar_date.isna()
         )
 

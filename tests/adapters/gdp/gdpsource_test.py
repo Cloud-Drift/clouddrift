@@ -41,7 +41,7 @@ def _make_drifter_ds(id_: int, obs_indices: list[int], start_date: str, lat_offs
             "sensor4": (["obs"], np.zeros(n_obs, dtype=np.float32)),
             "sensor5": (["obs"], np.zeros(n_obs, dtype=np.float32)),
             "sensor6": (["obs"], np.zeros(n_obs, dtype=np.float32)),
-            "qualityIndex": (["obs"], np.ones(n_obs, dtype=np.float32)),
+            "quality_index": (["obs"], np.ones(n_obs, dtype=np.float32)),
         },
         coords={
             "id": (["traj"], np.array([id_], dtype=np.int64)),
