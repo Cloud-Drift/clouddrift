@@ -217,73 +217,54 @@ def _process_chunk(
 
     preremove_df_chunk = df_chunk.assign(obs_index=np.arange(start_idx, end_idx))
 
-    # Pre-convert the columns used by the filters, so that malformed values do not raise.
-    current_year = datetime.datetime.now().year
-    preremove_df_chunk["posObsYear_numeric"] = pd.to_numeric(
-        preremove_df_chunk["posObsYear"], errors="coerce"
-    )
-    # Numeric month: a truncated row makes pandas read the whole column as float (3.0), so
-    # months are checked as numbers rather than as text.
-    preremove_df_chunk["posObsMonth_numeric"] = pd.to_numeric(
-        preremove_df_chunk["posObsMonth"], errors="coerce"
-    )
+    # Convert every column to numbers first. Malformed tokens become NaN and are filtered out
+    # below, and the remaining values are cast from these numbers: casting the original values
+    # would fail on valid tokens such as "3.0" whenever a malformed token (or a truncated row)
+    # in the chunk makes pandas read the column as text or as floats.
+    for col in _INPUT_COLS:
+        preremove_df_chunk[col] = pd.to_numeric(preremove_df_chunk[col], errors="coerce")
+
     # Calendar date (without the day fraction); invalid dates (e.g. month 13, February 30)
     # become NaT and are filtered out below instead of failing the datetime parsing.
     preremove_df_chunk["posObsDate"] = pd.to_datetime(
         pd.DataFrame(
             {
-                "year": preremove_df_chunk["posObsYear_numeric"],
-                "month": preremove_df_chunk["posObsMonth_numeric"],
-                "day": np.floor(pd.to_numeric(preremove_df_chunk["posObsDay"], errors="coerce")),
+                "year": preremove_df_chunk["posObsYear"],
+                "month": preremove_df_chunk["posObsMonth"],
+                "day": np.floor(preremove_df_chunk["posObsDay"]),
             }
         ),
         errors="coerce",
     )
-    preremove_df_chunk["latitude_numeric"] = pd.to_numeric(
-        preremove_df_chunk["latitude"], errors="coerce"
-    )
-    preremove_df_chunk["longitude_numeric"] = pd.to_numeric(
-        preremove_df_chunk["longitude"], errors="coerce"
-    )
+
+    current_year = datetime.datetime.now().year
+
+    def not_whole_number(values: pd.Series) -> pd.Series:
+        return values.isna() | (values % 1 != 0)
 
     df_chunk = _apply_remove(
         preremove_df_chunk,
         filters=[
+            # Filter out drifter ids that are not whole numbers
+            lambda df: not_whole_number(df["id"]),
             # Filter out year values that are invalid, in the future, or predating GDP program
             lambda df: (
-                df["posObsYear_numeric"].isna()
-                | (df["posObsYear_numeric"] > current_year)
-                | (df["posObsYear_numeric"] < 0)
+                not_whole_number(df["posObsYear"])
+                | (df["posObsYear"] > current_year)
+                | (df["posObsYear"] < 0)
             ),
             # Filter out month values that are not numeric or not whole numbers
-            lambda df: df["posObsMonth_numeric"].isna() | (df["posObsMonth_numeric"] % 1 != 0),
+            lambda df: not_whole_number(df["posObsMonth"]),
             # Filter out invalid calendar dates
             lambda df: df["posObsDate"].isna(),
             # Filter out positions that are not numeric or outside the valid ranges
-            lambda df: (
-                df["latitude_numeric"].isna()
-                | (df["latitude_numeric"] < -90)
-                | (df["latitude_numeric"] > 90)
-            ),
-            lambda df: (
-                df["longitude_numeric"].isna()
-                | (df["longitude_numeric"] < -180)
-                | (df["longitude_numeric"] > 360)
-            ),
+            lambda df: df["latitude"].isna() | (df["latitude"] < -90) | (df["latitude"] > 90),
+            lambda df: df["longitude"].isna() | (df["longitude"] < -180) | (df["longitude"] > 360),
         ],
     )
 
     if len(df_chunk) > 0:
-        df_chunk = df_chunk.drop(
-            [
-                "posObsYear_numeric",
-                "posObsMonth_numeric",
-                "posObsDate",
-                "latitude_numeric",
-                "longitude_numeric",
-            ],
-            axis=1,
-        )
+        df_chunk = df_chunk.drop(["posObsDate"], axis=1)
 
     drifter_ds_map = dict[int, xr.Dataset]()
 

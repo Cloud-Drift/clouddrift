@@ -264,6 +264,34 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
 
         np.testing.assert_array_equal(result[1]["obs_index"].values, [0])
 
+    def test_malformed_tokens_only_remove_their_row(self):
+        """A malformed token makes pandas read the column as text; valid rows must survive."""
+        good = "1 3 7.5 1988 1.0 200.0 0\n"
+        cases = {
+            "month": ("1 3.0 7.6 1988 1.0 200.0 0\n1 3a 7.7 1988 1.0 200.0 0\n", [0, 1]),
+            "year": ("1 3 7.6 1988.0 1.0 200.0 0\n1 3 7.7 19x8 1.0 200.0 0\n", [0, 1]),
+            "id": ("x1 3 7.6 1988 1.0 200.0 0\n", [0]),
+            "day": ("1 3 7.x 1988 1.0 200.0 0\n", [0]),
+            # An unreadable quality index keeps the (valid) position, with a NaN quality index.
+            "quality_index": ("1 3 7.6 1988 1.0 200.0 q\n", [0, 1]),
+        }
+        for name, (rows, kept) in cases.items():
+            with self.subTest(column=name):
+                chunk = pd.read_csv(
+                    io.StringIO(good + rows),
+                    sep=r"\s+",
+                    header=None,
+                    names=gdp_position._INPUT_COLS,
+                )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    result = gdp_position._process_chunk(
+                        chunk, 0, len(chunk), _metadata_df([1]), True
+                    )
+                np.testing.assert_array_equal(result[1]["obs_index"].values, kept)
+
+        np.testing.assert_array_equal(result[1]["quality_index"].values, [0.0, np.nan])
+
     def test_buoys_type_not_truncated(self):
         md = _metadata_df([1, 2, 3])
         md["buoys_type"] = ["SVP", "SVPB", "SVPBW"]
