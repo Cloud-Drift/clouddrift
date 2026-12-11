@@ -125,6 +125,7 @@ class gdp_position_to_raggedarray_tests(unittest.TestCase):
         self.assertEqual(ds["latitude"].attrs["units"], "degrees_north")
         self.assertEqual(ds["longitude"].attrs["units"], "degrees_east")
         self.assertIn("0 to 360", ds["longitude"].attrs["comments"])
+        self.assertIn("-180 to 180", ds["longitude"].attrs["comments"])
         self.assertIn("Argos", ds["quality_index"].attrs["comments"])
         # Drifter metadata attributes are shared with the sensor adapter.
         self.assertEqual(ds["death_code"].attrs["long_name"], "Type of death")
@@ -152,7 +153,7 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
         np.testing.assert_array_equal(
             ds["latitude"].values, np.array([-1.378, -1.35], dtype=np.float32)
         )
-        # Longitude is kept as in the file (0 to 360).
+        # Longitude is kept as in the file (here 0 to 360).
         np.testing.assert_array_equal(
             ds["longitude"].values, np.array([274.888, 274.87], dtype=np.float32)
         )
@@ -166,7 +167,7 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
         self.assertTrue(np.all(diff < 1_000), diff)  # within 1 microsecond
         self.assertEqual(ds["wmo_number"].values[0], 0)
 
-    def test_filters_invalid_rows(self):
+    def test_filters_invalid_dates_but_keeps_positions_as_written(self):
         chunk = _raw_chunk(
             [
                 [7702986, 3, 7.854, 1988, -1.378, 274.888, 0.0],
@@ -179,8 +180,40 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
             warnings.simplefilter("always")
             result = gdp_position._process_chunk(chunk, 0, 4, _metadata_df([7702986]), True)
 
-        np.testing.assert_array_equal(result[7702986]["obs_index"].values, [0])
-        self.assertTrue(any("Filters removed 3 rows" in str(x.message) for x in w))
+        # Only the row with an invalid date is removed; positions are kept as written.
+        ds = result[7702986]
+        np.testing.assert_array_equal(ds["obs_index"].values, [0, 2, 3])
+        np.testing.assert_allclose(ds["latitude"].values, [-1.378, 95.0, -1.0], rtol=1e-6)
+        np.testing.assert_allclose(ds["longitude"].values, [274.888, 274.0, 400.0], rtol=1e-6)
+        self.assertTrue(any("Filters removed 1 rows" in str(x.message) for x in w))
+
+    def test_rows_without_position_are_kept(self):
+        # As written by the DAC in the newest p-file: hourly rows with NaN positions and a
+        # quality index.
+        raw = (
+            "300234011934590    6 27.95833 2012   10.00000  200.00000      2.0000\n"
+            "300234011934590    6 28.00000 2012        NaN        NaN      1.0000\n"
+            "300234011934590    6 28.04199 2012        NaN        NaN      9.1000\n"
+            "300234011934590    6 28.08300 2012   10.10000  200.10000      2.0000\n"
+        )
+        chunk = pd.read_csv(
+            io.StringIO(raw), sep=r"\s+", header=None, names=gdp_position._INPUT_COLS
+        )
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = gdp_position._process_chunk(chunk, 0, 4, _metadata_df([300234011934590]), True)
+
+        self.assertFalse(any("Filters removed" in str(x.message) for x in w))
+        ds = result[300234011934590]
+        np.testing.assert_array_equal(ds["obs_index"].values, [0, 1, 2, 3])
+        np.testing.assert_allclose(ds["latitude"].values, [10.0, np.nan, np.nan, 10.1], rtol=1e-6)
+        np.testing.assert_allclose(
+            ds["longitude"].values, [200.0, np.nan, np.nan, 200.1], rtol=1e-6
+        )
+        np.testing.assert_allclose(ds["quality_index"].values, [2.0, 1.0, 9.1, 2.0], rtol=1e-6)
+        self.assertEqual(
+            str(ds["position_datetime"].values[1].astype("datetime64[s]")), "2012-06-28T00:00:00"
+        )
 
     def test_missing_metadata_uses_fill_values(self):
         chunk = _raw_chunk(
@@ -278,6 +311,9 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
             "day": ("1 3 7.x 1988 1.0 200.0 0\n", [0]),
             # An unreadable quality index keeps the (valid) position, with a NaN quality index.
             "quality_index": ("1 3 7.6 1988 1.0 200.0 q\n", [0, 1]),
+            # An unreadable position keeps the row, with NaN for that value.
+            "latitude": ("1 3 7.6 1988 1.x 200.0 0\n", [0, 1]),
+            "longitude": ("1 3 7.6 1988 1.0 2o0.0 0\n", [0, 1]),
         }
         for name, (rows, kept) in cases.items():
             with self.subTest(column=name):
@@ -293,8 +329,8 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
                         chunk, 0, len(chunk), _metadata_df([1]), True
                     )
                 np.testing.assert_array_equal(result[1]["obs_index"].values, kept)
-
-        np.testing.assert_array_equal(result[1]["quality_index"].values, [0.0, np.nan])
+                if name in ("quality_index", "latitude", "longitude"):
+                    self.assertTrue(np.isnan(result[1][name].values[1]))
 
     def test_buoys_type_not_truncated(self):
         md = _metadata_df([1, 2, 3])

@@ -7,6 +7,10 @@ fix, with the columns (from ``header_buoydata_edited_pfiles.txt``)::
 
     ID, Position Time (MM, DD.dd, YYYY), Lat, Lon, Quality Index
 
+The rows are kept as the DAC wrote them, including those without a position (``NaN``
+latitude and longitude). Only rows that cannot be placed in the dataset, because their
+drifter id or their date cannot be read, are removed.
+
 The drifter metadata (WMO number, deployment and end dates, drogue loss date, ...) comes
 from the GDP directory files and is shared with the :mod:`clouddrift.adapters.gdp_sensor`
 adapter, whose generic helpers this module reuses.
@@ -92,11 +96,12 @@ VARS_ATTRS: dict = {
     "latitude": {
         "long_name": "Latitude",
         "units": "degrees_north",
+        "comments": "As provided in the source files; NaN where the source files have no position",
     },
     "longitude": {
         "long_name": "Longitude",
         "units": "degrees_east",
-        "comments": "Longitude in the range 0 to 360 degrees east, as provided in the source files",
+        "comments": "As provided in the source files: in the range 0 to 360 degrees east for most drifters, -180 to 180 for some; NaN where the source files have no position",
     },
     "quality_index": {
         "long_name": "Position quality index",
@@ -217,10 +222,12 @@ def _process_chunk(
 
     preremove_df_chunk = df_chunk.assign(obs_index=np.arange(start_idx, end_idx))
 
-    # Convert every column to numbers first. Malformed tokens become NaN and are filtered out
-    # below, and the remaining values are cast from these numbers: casting the original values
-    # would fail on valid tokens such as "3.0" whenever a malformed token (or a truncated row)
-    # in the chunk makes pandas read the column as text or as floats.
+    # Convert every column to numbers first. Malformed tokens become NaN, and the values are
+    # cast from these numbers: casting the original values would fail on valid tokens such as
+    # "3.0" whenever a malformed token (or a truncated row) in the chunk makes pandas read the
+    # column as text or as floats. Rows whose drifter id or date cannot be read are removed
+    # below; all other values are kept as written, NaN where missing or unreadable (e.g. the
+    # rows without a position).
     for col in _INPUT_COLS:
         preremove_df_chunk[col] = pd.to_numeric(preremove_df_chunk[col], errors="coerce")
 
@@ -264,9 +271,6 @@ def _process_chunk(
             lambda df: df["posObsDay"].isna() | (df["posObsDay"] < 1) | (df["posObsDay"] >= 32),
             # Filter out invalid calendar dates
             lambda df: df["posObsDate"].isna(),
-            # Filter out positions that are not numeric or outside the valid ranges
-            lambda df: df["latitude"].isna() | (df["latitude"] < -90) | (df["latitude"] > 90),
-            lambda df: df["longitude"].isna() | (df["longitude"] < -180) | (df["longitude"] > 360),
         ],
     )
 
@@ -475,7 +479,10 @@ def to_raggedarray(
     Drifter Program) source files, organizes them into a ragged array format, and returns the
     resulting dataset. It supports downloading, filtering, and parallel processing of the data.
 
-    Longitudes are kept as provided in the source files, in the range 0 to 360 degrees east.
+    Longitudes are kept as provided in the source files: in the range 0 to 360 degrees east for
+    most drifters, but -180 to 180 for some (e.g. 14 drifters deployed in 2013 to 2016).
+    Rows without a position are kept, with NaN latitude and longitude, so that the dataset
+    holds the p-files as written; only rows whose drifter id or date cannot be read are removed.
 
     Args:
         tmp_path (str): Path to the temporary directory for storing downloaded files.
