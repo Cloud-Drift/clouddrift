@@ -392,7 +392,8 @@ def gdp_position(
     xarray.Dataset
         source GDP position dataset as a ragged array, with the observation variables
         ``position_datetime``, ``latitude``, ``longitude`` (0 to 360 degrees east, as in
-        the source files) and ``quality_index``, and per-trajectory drifter metadata.
+        the source files) and ``quality_index``, and per-trajectory drifter metadata. Rows
+        of the source files without a position are kept, with NaN latitude and longitude.
 
     Examples
     --------
