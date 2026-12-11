@@ -125,6 +125,7 @@ class gdp_position_to_raggedarray_tests(unittest.TestCase):
         self.assertEqual(ds["latitude"].attrs["units"], "degrees_north")
         self.assertEqual(ds["longitude"].attrs["units"], "degrees_east")
         self.assertIn("0 to 360", ds["longitude"].attrs["comments"])
+        self.assertIn("-180 to 180", ds["longitude"].attrs["comments"])
         self.assertIn("Argos", ds["quality_index"].attrs["comments"])
         # Drifter metadata attributes are shared with the sensor adapter.
         self.assertEqual(ds["death_code"].attrs["long_name"], "Type of death")
@@ -152,7 +153,7 @@ class gdp_position_process_chunk_tests(unittest.TestCase):
         np.testing.assert_array_equal(
             ds["latitude"].values, np.array([-1.378, -1.35], dtype=np.float32)
         )
-        # Longitude is kept as in the file (0 to 360).
+        # Longitude is kept as in the file (here 0 to 360).
         np.testing.assert_array_equal(
             ds["longitude"].values, np.array([274.888, 274.87], dtype=np.float32)
         )

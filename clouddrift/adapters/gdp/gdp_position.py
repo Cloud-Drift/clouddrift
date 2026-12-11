@@ -101,7 +101,7 @@ VARS_ATTRS: dict = {
     "longitude": {
         "long_name": "Longitude",
         "units": "degrees_east",
-        "comments": "Longitude in the range 0 to 360 degrees east, as provided in the source files; NaN where the source files have no position",
+        "comments": "As provided in the source files: in the range 0 to 360 degrees east for most drifters, -180 to 180 for some; NaN where the source files have no position",
     },
     "quality_index": {
         "long_name": "Position quality index",
@@ -479,7 +479,8 @@ def to_raggedarray(
     Drifter Program) source files, organizes them into a ragged array format, and returns the
     resulting dataset. It supports downloading, filtering, and parallel processing of the data.
 
-    Longitudes are kept as provided in the source files, in the range 0 to 360 degrees east.
+    Longitudes are kept as provided in the source files: in the range 0 to 360 degrees east for
+    most drifters, but -180 to 180 for some (e.g. 14 drifters deployed in 2013 to 2016).
     Rows without a position are kept, with NaN latitude and longitude, so that the dataset
     holds the p-files as written; only rows whose drifter id or date cannot be read are removed.
 
