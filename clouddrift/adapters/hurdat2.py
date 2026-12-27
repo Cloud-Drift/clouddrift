@@ -24,7 +24,7 @@ _PACIFIC_BASIN_URL = "https://www.aoml.noaa.gov/hrd/hurdat/hurdat2-nepac.html"
 
 _DEFAULT_FILE_PATH = os.path.join(tempfile.gettempdir(), "clouddrift", _DEFAULT_NAME)
 
-_METERS_IN_NAUTICAL_MILES = 1825
+_METERS_IN_NAUTICAL_MILES = 1852
 _PASCAL_PER_MILLIBAR = 100
 
 _BasinOption = Literal["atlantic", "pacific", "both"]
