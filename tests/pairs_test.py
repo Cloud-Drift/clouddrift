@@ -81,6 +81,52 @@ class pairs_chance_pair_tests(unittest.TestCase):
         self.assertTrue(np.all(self.time1[i1] == self.time2[i2]))
 
 
+class pairs_chance_pair_local_tests(unittest.TestCase):
+    def test_without_timestamps_considers_all_pairs(self):
+        coords = np.zeros(2)
+        i1, i2 = pairs.chance_pair(coords, coords, coords, coords)
+        np.testing.assert_array_equal(i1, [0, 1, 0, 1])
+        np.testing.assert_array_equal(i2, [0, 0, 1, 1])
+
+    def test_overlapping_time_windows(self):
+        # Two observations can match the same point, but each pair of indices
+        # should occur only once. The other time matches are too far apart.
+        for array in (np.array, pd.Series, xr.DataArray):
+            with self.subTest(array=array.__name__):
+                i1, i2 = pairs.chance_pair(
+                    array([0, 0.005, 0.02]),
+                    array([0, 0, 0]),
+                    array([0, 0.02]),
+                    array([0, 0]),
+                    array([0, 1, 2]),
+                    array([1, 2]),
+                    space_distance=600,
+                    time_distance=1,
+                )
+                np.testing.assert_array_equal(i1, [0, 1, 2])
+                np.testing.assert_array_equal(i2, [0, 0, 1])
+
+    def test_no_samples_in_shared_time_range(self):
+        coords = np.zeros(2)
+        i1, i2 = pairs.chance_pair(
+            coords, coords, coords, coords, np.array([0, 10]), np.array([3, 4])
+        )
+        self.assertEqual(i1.size, 0)
+        self.assertEqual(i2.size, 0)
+
+    def test_ragged_skips_disjoint_trajectories(self):
+        coords = np.zeros(6)
+        times = np.datetime64("2020-01-01") + np.array([0, 1, 0, 1, 3, 4])
+        result = pairs.chance_pairs_from_ragged(
+            coords, coords, np.array([2, 2, 2]), time=times, time_distance=np.timedelta64(0, "D")
+        )
+        self.assertEqual(len(result), 1)
+        (first, second), (i1, i2) = result[0]
+        self.assertEqual((first, second), (0, 1))
+        np.testing.assert_array_equal(i1, [0, 1])
+        np.testing.assert_array_equal(i2, [0, 1])
+
+
 class pairs_bounding_box_overlap_tests(unittest.TestCase):
     def setUp(self) -> None:
         self.lon1 = np.arange(4)

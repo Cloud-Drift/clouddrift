@@ -110,6 +110,8 @@ def chance_pair(
     if time_present:
         # If time is provided, subset the trajectories to the overlapping times.
         overlap1, overlap2 = pair_time_overlap(time1, time2, time_distance)
+        if not overlap1.size or not overlap2.size:
+            return overlap1[:0], overlap2[:0]
     else:
         # Otherwise, initialize the overlap indices to the full length of the
         # trajectories.
@@ -134,29 +136,30 @@ def chance_pair(
     overlap1 = overlap1[bbox_overlap1]
     overlap2 = overlap2[bbox_overlap2]
 
-    # If time is present, first search for collocation in time.
     if time_present:
-        time_separation = pair_time_distance(time1[overlap1], time2[overlap2])
-        time_match2, time_match1 = np.where(time_separation <= time_distance)
+        time_match2, time_match1 = np.where(
+            pair_time_distance(time1[overlap1], time2[overlap2]) <= time_distance
+        )
         overlap1 = overlap1[time_match1]
         overlap2 = overlap2[time_match2]
 
-    # Now search for collocation in space.
+        # Each time match already identifies a pair. Taking another Cartesian
+        # product would count pairs repeatedly when the time windows overlap.
+        distance = sphere.distance(
+            np.asarray(lon1[overlap1]),
+            np.asarray(lat1[overlap1]),
+            np.asarray(lon2[overlap2]),
+            np.asarray(lat2[overlap2]),
+        )
+        within = distance <= space_distance
+        return overlap1[within], overlap2[within]
+
+    # Without timestamps all combinations are candidates.
     space_separation = pair_space_distance(
         lon1[overlap1], lat1[overlap1], lon2[overlap2], lat2[overlap2]
     )
-    space_overlap = space_separation <= space_distance
-    if time_present:
-        time_separation = pair_time_distance(time1[overlap1], time2[overlap2])
-        time_overlap = time_separation <= time_distance
-        match2, match1 = np.where(space_overlap & time_overlap)
-    else:
-        match2, match1 = np.where(space_overlap)
-
-    overlap1 = overlap1[match1]
-    overlap2 = overlap2[match2]
-
-    return overlap1, overlap2
+    match2, match1 = np.where(space_separation <= space_distance)
+    return overlap1[match1], overlap2[match2]
 
 
 def chance_pairs_from_ragged(
