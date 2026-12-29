@@ -185,3 +185,44 @@ class raggedarray_tests(TestCase):
             PARQUET_ARCHIVE, self.name_coords, self.name_dims, self.coord_dims
         )
         self.compare_awkward_array(ds.to_awkward())
+
+    def compare_xarray_dataset(self, ds):
+        """
+        Compare an xarray Dataset obtained from a round trip through a
+        netCDF/Parquet archive with the original ragged array object.
+        """
+        expected = self.ra.to_xarray()
+        self.assertEqual(dict(ds.sizes), dict(expected.sizes))
+        for var in list(expected.coords) + list(expected.data_vars):
+            self.assertEqual(ds[var].dims, expected[var].dims)
+            np.testing.assert_allclose(ds[var].values, expected[var].values)
+            self.assertEqual(ds[var].attrs, expected[var].attrs)
+        self.assertEqual(ds.attrs, expected.attrs)
+
+    def test_from_parquet_to_xarray(self):
+        ra = RaggedArray.from_parquet(
+            PARQUET_ARCHIVE, self.name_coords, self.name_dims, self.coord_dims
+        )
+        self.compare_xarray_dataset(ra.to_xarray())
+
+    def test_from_awkward_to_xarray(self):
+        ra = RaggedArray.from_awkward(
+            ak.from_parquet(PARQUET_ARCHIVE),
+            self.name_coords,
+            self.name_dims,
+            self.coord_dims,
+        )
+        self.compare_xarray_dataset(ra.to_xarray())
+
+    def test_from_netcdf_to_xarray(self):
+        ra = RaggedArray.from_netcdf(NETCDF_ARCHIVE, "traj")
+        self.compare_xarray_dataset(ra.to_xarray())
+
+    def test_from_xarray_dim_names_to_xarray(self):
+        ds = xr.open_dataset(NETCDF_ARCHIVE).rename_dims({"traj": "t", "obs": "o"})
+        ra = RaggedArray.from_xarray(ds, rows_dim_name="t", obs_dim_name="o")
+        ds_out = ra.to_xarray()
+        self.assertEqual(ds_out["rowsize"].dims, ("t",))
+        self.assertEqual(ds_out["temp"].dims, ("o",))
+        self.assertEqual(ds_out.sizes["t"], self.nb_traj)
+        self.assertEqual(ds_out.sizes["o"], self.nb_obs)

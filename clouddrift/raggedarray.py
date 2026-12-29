@@ -75,7 +75,13 @@ class RaggedArray:
         data = {}
         attrs_variables = {}
 
+        var_dims: dict[str, list[str]] = {}
+
         attrs_global = array.layout.parameters["attrs"]
+
+        # dimension names (aliases) of the rows and obs dimensions
+        rows_dim = next((k for k, v in name_dims.items() if v == "rows"), "rows")
+        obs_dim = next((k for k, v in name_dims.items() if v == "obs"), "obs")
 
         for var in name_coords:
             alias = coord_dims[var]
@@ -89,13 +95,22 @@ class RaggedArray:
         for var in [v for v in array.fields if v != "obs"]:
             metadata[var] = array[var].to_numpy()
             attrs_variables[var] = array[var].layout.parameters["attrs"]
+            var_dims[var] = [rows_dim]
 
         for var in [v for v in array.obs.fields if v not in coords.keys()]:
             data[var] = ak.flatten(array.obs[var]).to_numpy()
             attrs_variables[var] = array.obs[var].layout.parameters["attrs"]
+            var_dims[var] = [obs_dim]
 
         return RaggedArray(
-            coords, metadata, data, attrs_global, attrs_variables, name_dims, coord_dims
+            coords,
+            metadata,
+            data,
+            attrs_global,
+            attrs_variables,
+            name_dims,
+            coord_dims,
+            var_dims,
         )
 
     @classmethod
@@ -246,6 +261,7 @@ class RaggedArray:
         metadata = {}
         data = {}
         coord_dims = {}
+        var_dims: dict[str, list[str]] = {}
         name_dims: dict[str, DimNames] = {rows_dim_name: "rows", obs_dim_name: "obs"}
         attrs_global = {}
         attrs_variables = {}
@@ -262,8 +278,10 @@ class RaggedArray:
         for var in ds.data_vars.keys():
             if len(ds[var]) == ds.sizes.get(rows_dim_name):
                 metadata[var] = ds[var].data
+                var_dims[str(var)] = [str(d) for d in ds[var].dims]
             elif len(ds[var]) == ds.sizes.get(obs_dim_name):
                 data[var] = ds[var].data
+                var_dims[str(var)] = [str(d) for d in ds[var].dims]
             else:
                 warnings.warn(
                     f"""
@@ -275,7 +293,14 @@ class RaggedArray:
             attrs_variables[str(var)] = ds[var].attrs
 
         return RaggedArray(
-            coords, metadata, data, attrs_global, attrs_variables, name_dims, coord_dims
+            coords,
+            metadata,
+            data,
+            attrs_global,
+            attrs_variables,
+            name_dims,
+            coord_dims,
+            var_dims,
         )
 
     @staticmethod
