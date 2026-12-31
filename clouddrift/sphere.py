@@ -45,7 +45,7 @@ def cumulative_distance(
         np.concatenate(
             (
                 [0],
-                distance(latitude[0:-1], longitude[0:-1], latitude[1:], longitude[1:]),
+                distance(longitude[0:-1], latitude[0:-1], longitude[1:], latitude[1:]),
             )
         )
     )
