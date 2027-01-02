@@ -20,10 +20,10 @@ def cumulative_distance(
 
     Parameters
     ----------
-    latitude : array-like
-        Latitude sequence, in degrees.
     longitude : array-like
         Longitude sequence, in degrees.
+    latitude : array-like
+        Latitude sequence, in degrees.
 
     Returns
     -------
