@@ -110,53 +110,58 @@ def chance_pair(
     if time_present:
         # If time is provided, subset the trajectories to the overlapping times.
         overlap1, overlap2 = pair_time_overlap(time1, time2, time_distance)
+        if not overlap1.size or not overlap2.size:
+            return overlap1[:0], overlap2[:0]
     else:
         # Otherwise, initialize the overlap indices to the full length of the
         # trajectories.
         overlap1 = np.arange(lon1.size)
         overlap2 = np.arange(lon2.size)
 
-    # Provided space distance is in meters, but here we convert it to degrees
-    # for the bounding box overlap check.
-    space_distance_degrees = np.degrees(space_distance / sphere.EARTH_RADIUS_METERS)
-
-    # Compute the indices for each trajectory where the two trajectories'
-    # bounding boxes overlap.
-    bbox_overlap1, bbox_overlap2 = pair_bounding_box_overlap(
-        lon1[overlap1],
-        lat1[overlap1],
-        lon2[overlap2],
-        lat2[overlap2],
-        space_distance_degrees,
+    # Allow for degree/radian rounding in the bounding box only. The final
+    # great-circle test still enforces the original distance in metres.
+    coords = (
+        np.asarray(lon1[overlap1]),
+        np.asarray(lat1[overlap1]),
+        np.asarray(lon2[overlap2]),
+        np.asarray(lat2[overlap2]),
     )
+    precision = max(
+        (np.finfo(c.dtype).eps for c in coords if c.dtype.kind == "f"),
+        default=np.finfo(float).eps,
+    )
+    space_distance_degrees = np.degrees(space_distance / sphere.EARTH_RADIUS_METERS)
+    space_distance_degrees += 360 * float(precision)
+    bbox_overlap1, bbox_overlap2 = pair_bounding_box_overlap(*coords, space_distance_degrees)
 
     # bbox_overlap1 and bbox_overlap2 subset the overlap1 and overlap2 indices.
     overlap1 = overlap1[bbox_overlap1]
     overlap2 = overlap2[bbox_overlap2]
 
-    # If time is present, first search for collocation in time.
     if time_present:
-        time_separation = pair_time_distance(time1[overlap1], time2[overlap2])
-        time_match2, time_match1 = np.where(time_separation <= time_distance)
+        time_match2, time_match1 = np.where(
+            pair_time_distance(time1[overlap1], time2[overlap2]) <= time_distance
+        )
         overlap1 = overlap1[time_match1]
         overlap2 = overlap2[time_match2]
 
-    # Now search for collocation in space.
+        # Each time match already identifies a pair. Taking another Cartesian
+        # product would count pairs repeatedly when the time windows overlap.
+        distance = sphere.distance(
+            np.asarray(lon1[overlap1]),
+            np.asarray(lat1[overlap1]),
+            np.asarray(lon2[overlap2]),
+            np.asarray(lat2[overlap2]),
+        )
+        within = distance <= space_distance
+        return overlap1[within], overlap2[within]
+
+    # Without timestamps all combinations are candidates.
     space_separation = pair_space_distance(
         lon1[overlap1], lat1[overlap1], lon2[overlap2], lat2[overlap2]
     )
-    space_overlap = space_separation <= space_distance
-    if time_present:
-        time_separation = pair_time_distance(time1[overlap1], time2[overlap2])
-        time_overlap = time_separation <= time_distance
-        match2, match1 = np.where(space_overlap & time_overlap)
-    else:
-        match2, match1 = np.where(space_overlap)
-
-    overlap1 = overlap1[match1]
-    overlap2 = overlap2[match2]
-
-    return overlap1, overlap2
+    match2, match1 = np.where(space_separation <= space_distance)
+    return overlap1[match1], overlap2[match2]
 
 
 def chance_pairs_from_ragged(
@@ -299,8 +304,8 @@ def pair_bounding_box_overlap(
     lon2: array_like,
     lat2: array_like,
     distance: float = 0,
-) -> tuple[np.ndarray[bool], np.ndarray[bool]]:
-    """Given two arrays of longitudes and latitudes, return boolean masks for
+) -> tuple[np.ndarray[int], np.ndarray[int]]:
+    """Given two arrays of longitudes and latitudes, return indices for
     their overlapping bounding boxes.
 
     Parameters
@@ -314,8 +319,8 @@ def pair_bounding_box_overlap(
     lat2 : array_like
         Second array of latitudes in degrees.
     distance : float, optional
-        Distance in degrees for the overlap. If the overlap is within this
-        distance, the bounding boxes are considered to overlap. Default is 0.
+        Angular distance in degrees for the overlap. Near either pole, this
+        can span more degrees of longitude. Default is 0.
 
     Returns
     -------
@@ -335,52 +340,40 @@ def pair_bounding_box_overlap(
     >>> pair_bounding_box_overlap(lon1, lat1, lon2, lat2, 0.5)
     (array([2, 3]), array([0, 1]))
     """
-    # First get the bounding box of each trajectory.
-    # We unwrap the longitudes before computing min/max because we want to
-    # consider trajectories that cross the dateline.
-    lon1_min, lon1_max = (
-        np.min(np.unwrap(lon1, period=360)),
-        np.max(np.unwrap(lon1, period=360)),
-    )
-    lat1_min, lat1_max = np.min(lat1), np.max(lat1)
-    lon2_min, lon2_max = (
-        np.min(np.unwrap(lon2, period=360)),
-        np.max(np.unwrap(lon2, period=360)),
-    )
-    lat2_min, lat2_max = np.min(lat2), np.max(lat2)
+    lon1, lat1 = np.asarray(lon1, dtype=float), np.asarray(lat1, dtype=float)
+    lon2, lat2 = np.asarray(lon2, dtype=float), np.asarray(lat2, dtype=float)
 
-    bounding_boxes_overlap = (
-        (lon1_min <= lon2_max + distance)
-        & (lon1_max >= lon2_min - distance)
-        & (lat1_min <= lat2_max + distance)
-        & (lat1_max >= lat2_min - distance)
-    )
+    def candidates(
+        lon: np.ndarray, lat: np.ndarray, other_lon: np.ndarray, other_lat: np.ndarray
+    ) -> np.ndarray:
+        south, north = np.min(other_lat), np.max(other_lat)
+        within_lat = (lat >= south - distance) & (lat <= north + distance)
+        if not within_lat.any():
+            return np.empty(0, dtype=int)
 
-    # Now check if the trajectories overlap within the bounding box.
-    if bounding_boxes_overlap:
-        overlap_start = (
-            max(lon1_min, lon2_min) - distance,  # West
-            max(lat1_min, lat2_min) - distance,  # South
-        )
-        overlap_end = (
-            min(lon1_max, lon2_max) + distance,  # East
-            min(lat1_max, lat2_max) + distance,  # North
-        )
-        overlap1 = (
-            (lon1 >= overlap_start[0])
-            & (lon1 <= overlap_end[0])
-            & (lat1 >= overlap_start[1])
-            & (lat1 <= overlap_end[1])
-        )
-        overlap2 = (
-            (lon2 >= overlap_start[0])
-            & (lon2 <= overlap_end[0])
-            & (lat2 >= overlap_start[1])
-            & (lat2 <= overlap_end[1])
-        )
-        return np.where(overlap1)[0], np.where(overlap2)[0]
-    else:
-        return np.array([], dtype=int), np.array([], dtype=int)
+        # A spherical cap spans more degrees of longitude near a pole. If
+        # it reaches the pole, any meridian can contain a nearby point.
+        latitude = max(abs(south), abs(north))
+        if latitude + distance >= 90:
+            return np.flatnonzero(within_lat)
+        ratio = np.sin(np.radians(distance)) / np.cos(np.radians(latitude))
+        margin = np.degrees(np.arcsin(min(1, ratio)))
+
+        # Compare against the entire unwrapped track, allowing observations
+        # on either side of the antimeridian to use equivalent longitudes.
+        track = np.unwrap(other_lon, period=360)
+        left, right = np.argmin(track), np.argmax(track)
+        if track[right] - track[left] + 2 * margin >= 360:
+            return np.flatnonzero(within_lat)
+        west, east = (other_lon[left] - margin) % 360, (other_lon[right] + margin) % 360
+        x = lon % 360
+        if west <= east:
+            within_lon = (x >= west) & (x <= east)
+        else:
+            within_lon = (x >= west) | (x <= east)
+        return np.flatnonzero(within_lat & within_lon)
+
+    return candidates(lon1, lat1, lon2, lat2), candidates(lon2, lat2, lon1, lat1)
 
 
 def pair_space_distance(
