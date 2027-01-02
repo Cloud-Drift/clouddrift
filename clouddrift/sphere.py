@@ -20,10 +20,10 @@ def cumulative_distance(
 
     Parameters
     ----------
-    latitude : array-like
-        Latitude sequence, in degrees.
     longitude : array-like
         Longitude sequence, in degrees.
+    latitude : array-like
+        Latitude sequence, in degrees.
 
     Returns
     -------
@@ -45,7 +45,7 @@ def cumulative_distance(
         np.concatenate(
             (
                 [0],
-                distance(latitude[0:-1], longitude[0:-1], latitude[1:], longitude[1:]),
+                distance(longitude[0:-1], latitude[0:-1], longitude[1:], latitude[1:]),
             )
         )
     )

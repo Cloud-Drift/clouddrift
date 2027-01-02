@@ -49,6 +49,22 @@ class cumulative_distance_tests(unittest.TestCase):
             )
         )
 
+    def test_cumulative_distance_lon_lat_order(self):
+        # Along a meridian, each step of one degree latitude is one degree of arc
+        self.assertTrue(
+            np.allclose(
+                cumulative_distance([10, 10, 10], [0, 1, 2]),
+                [0, ONE_DEGREE_METERS, 2 * ONE_DEGREE_METERS],
+            )
+        )
+        # Along the 60N parallel, the distance follows distance(lon1, lat1, lon2, lat2)
+        self.assertTrue(
+            np.allclose(
+                cumulative_distance([0, 1, 2], [60, 60, 60]),
+                np.cumsum([0, distance(0, 60, 1, 60), distance(1, 60, 2, 60)]),
+            )
+        )
+
 
 class recast_longitude_tests(unittest.TestCase):
     def test_same_shape(self):
